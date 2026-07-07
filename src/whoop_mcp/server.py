@@ -202,6 +202,18 @@ def serve_http() -> None:
 
     mcp.settings.streamable_http_path = "/mcp"
 
+    # FastMCP's streamable-HTTP transport enables DNS-rebinding protection by
+    # default, allowing only localhost Host/Origin headers — which 421s every
+    # request once deployed behind a real hostname (e.g. *.onrender.com). That
+    # protection guards browser attacks on localhost-bound dev servers; here the
+    # server is public, TLS-terminated by the platform, and already gated by the
+    # OAuth Bearer token, so we turn it off.
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    mcp.settings.transport_security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=False
+    )
+
     # Unauthenticated liveness probe for the platform health check.
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(_request: Request) -> PlainTextResponse:
