@@ -1,0 +1,39 @@
+# Render blueprint for the remote (streamable-HTTP) whoop-mcp server.
+# Deploy once, then add the connector URL to claude.ai so WHOOP data is
+# available in every Claude app, not just Claude Code.
+#
+# Runs on Render's FREE web tier — no paid disk. WHOOP rotates refresh tokens
+# on every use, so the rotated token must survive restarts; instead of a
+# persistent disk we store it in a free Upstash Redis (durable key-value).
+# See auth.py's token-backend section.
+#
+# Note: free web services sleep after ~15 min idle, so the first query after a
+# lull cold-starts (~30-60s) and may need one retry. Optional fix: ping
+# /healthz every ~10 min from a free scheduler (cron-job.org) to keep it warm.
+services:
+  - type: web
+    name: whoop-mcp
+    runtime: python
+    plan: free
+    buildCommand: pip install uv && uv sync --frozen
+    startCommand: uv run whoop-mcp-http
+    healthCheckPath: /healthz
+    envVars:
+      # The secret path segment. Render generates a strong value; copy it from
+      # the dashboard into your connector URL: https://<host>/<secret>/mcp
+      - key: WHOOP_MCP_SHARED_SECRET
+        generateValue: true
+      # Free durable token store — create an Upstash Redis database and paste
+      # its REST URL + REST token here (set in the dashboard, sync: false).
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      # One-time seed — client id/secret from the WHOOP dashboard, refresh
+      # token from your local ~/.whoop-mcp/tokens.json after `whoop-authorize`.
+      - key: WHOOP_CLIENT_ID
+        sync: false
+      - key: WHOOP_CLIENT_SECRET
+        sync: false
+      - key: WHOOP_REFRESH_TOKEN
+        sync: false

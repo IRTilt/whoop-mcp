@@ -1,0 +1,32 @@
+[project]
+name = "whoop-mcp"
+version = "0.1.0"
+description = "MCP server exposing your WHOOP recovery, sleep, and strain data to Claude via the official WHOOP API v2."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp>=1.2.0",
+    "httpx>=0.27",
+    "python-dotenv>=1.0",
+    "uvicorn>=0.30",
+    # Pin below 49: cryptography 49+ ships universal2-only macOS wheels that
+    # this Intel interpreter won't match, forcing a from-source Rust build.
+    # 48.x ships an x86_64 wheel that installs with no compiler.
+    "cryptography<49",
+]
+
+[tool.uv]
+# Never compile these native deps from source on this Intel mac; use wheels only.
+no-build-package = ["cryptography", "cffi"]
+
+[project.scripts]
+whoop-mcp = "whoop_mcp.server:main"
+whoop-mcp-http = "whoop_mcp.server:serve_http"
+whoop-authorize = "whoop_mcp.authorize:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/whoop_mcp"]

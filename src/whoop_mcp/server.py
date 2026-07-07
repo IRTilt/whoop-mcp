@@ -1,0 +1,221 @@
+"""WHOOP MCP server.
+
+Exposes your WHOOP recovery, sleep, strain, and workout data to Claude over the
+Model Context Protocol. Uses the official WHOOP API v2 with automatic token
+refresh (see auth.py).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import httpx
+from mcp.server.fastmcp import FastMCP
+
+from .auth import WHOOP_API_BASE, WhoopAuthError, get_access_token
+
+mcp = FastMCP("whoop")
+
+
+def _get(path: str, params: dict[str, Any] | None = None) -> dict:
+    """GET a WHOOP API endpoint with a fresh access token."""
+    token = get_access_token()
+    resp = httpx.get(
+        f"{WHOOP_API_BASE}{path}",
+        params=params,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    if resp.status_code == 401:
+        raise WhoopAuthError(
+            "WHOOP rejected the access token (401). Try re-running "
+            "`uv run whoop-authorize`."
+        )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def _latest(path: str, params: dict[str, Any] | None = None) -> dict | None:
+    """Return the most recent record from a paginated collection endpoint."""
+    p = {"limit": 1}
+    if params:
+        p.update(params)
+    data = _get(path, p)
+    records = data.get("records", [])
+    return records[0] if records else None
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _mins(seconds_or_millis: Any, is_millis: bool = True) -> float | None:
+    if seconds_or_millis is None:
+        return None
+    val = seconds_or_millis / 1000 if is_millis else seconds_or_millis
+    return round(val / 60, 1)
+
+
+# ---------------------------------------------------------------------------
+# Tools
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def daily_summary() -> dict:
+    """Get an at-a-glance snapshot of how the user is doing RIGHT NOW.
+
+    Combines the latest recovery score (HRV, resting heart rate), last night's
+    sleep, and today's accumulated strain into one view. Use this first when the
+    user asks "how am I doing", "am I recovered", "did I sleep well", or anything
+    about their current physical state.
+    """
+    out: dict[str, Any] = {}
+
+    recovery = _latest("/v2/recovery")
+    if recovery:
+        score = recovery.get("score") or {}
+        out["recovery"] = {
+            "recovery_score_pct": score.get("recovery_score"),
+            "hrv_ms": (
+                round(score["hrv_rmssd_milli"], 1)
+                if score.get("hrv_rmssd_milli") is not None
+                else None
+            ),
+            "resting_heart_rate_bpm": score.get("resting_heart_rate"),
+            "user_calibrating": score.get("user_calibrating"),
+            "as_of": recovery.get("updated_at"),
+        }
+
+    sleep = _latest("/v2/activity/sleep")
+    if sleep:
+        score = sleep.get("score") or {}
+        stage = score.get("stage_summary") or {}
+        out["last_sleep"] = {
+            "sleep_performance_pct": score.get("sleep_performance_percentage"),
+            "in_bed_minutes": _mins(stage.get("total_in_bed_time_milli")),
+            "rem_minutes": _mins(stage.get("total_rem_sleep_time_milli")),
+            "deep_minutes": _mins(stage.get("total_slow_wave_sleep_time_milli")),
+            "light_minutes": _mins(stage.get("total_light_sleep_time_milli")),
+            "awake_minutes": _mins(stage.get("total_awake_time_milli")),
+            "respiratory_rate": score.get("respiratory_rate"),
+            "start": sleep.get("start"),
+            "end": sleep.get("end"),
+        }
+
+    cycle = _latest("/v2/cycle")
+    if cycle:
+        score = cycle.get("score") or {}
+        out["today_strain"] = {
+            "strain": score.get("strain"),
+            "average_heart_rate_bpm": score.get("average_heart_rate"),
+            "max_heart_rate_bpm": score.get("max_heart_rate"),
+            "kilojoules": score.get("kilojoule"),
+            "cycle_start": cycle.get("start"),
+        }
+
+    if not out:
+        return {"note": "No WHOOP data returned. Is the device synced recently?"}
+    return out
+
+
+@mcp.tool()
+def get_recovery(days: int = 7) -> dict:
+    """Get recovery records (score, HRV, resting heart rate) for the last N days.
+
+    Recovery reflects how ready the body is for strain. days defaults to 7.
+    """
+    start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    return _get("/v2/recovery", {"start": start, "limit": 25})
+
+
+@mcp.tool()
+def get_sleep(days: int = 7) -> dict:
+    """Get sleep records (performance %, stages, duration) for the last N days.
+
+    days defaults to 7. Use daily_summary for just last night.
+    """
+    start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    return _get("/v2/activity/sleep", {"start": start, "limit": 25})
+
+
+@mcp.tool()
+def get_strain(days: int = 7) -> dict:
+    """Get daily strain / cycle data (day strain, avg & max heart rate) for N days.
+
+    days defaults to 7. Strain is WHOOP's 0-21 cardiovascular load score.
+    """
+    start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    return _get("/v2/cycle", {"start": start, "limit": 25})
+
+
+@mcp.tool()
+def get_workouts(days: int = 14) -> dict:
+    """Get workout activities (sport, strain, avg/max HR, zones) for the last N days.
+
+    days defaults to 14.
+    """
+    start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
+    return _get("/v2/activity/workout", {"start": start, "limit": 25})
+
+
+@mcp.tool()
+def get_profile() -> dict:
+    """Get the user's basic WHOOP profile (name, email, user id)."""
+    return _get("/v2/user/profile/basic")
+
+
+@mcp.tool()
+def get_body_measurement() -> dict:
+    """Get the user's body measurements: height, weight, and max heart rate."""
+    return _get("/v2/user/measurement/body")
+
+
+def main() -> None:
+    """Local entrypoint: stdio transport, for `claude mcp add` on this machine."""
+    mcp.run()
+
+
+def serve_http() -> None:
+    """Remote entrypoint: streamable-HTTP transport for the Claude apps.
+
+    The MCP endpoint is served at /<WHOOP_MCP_SHARED_SECRET>/mcp. The secret in
+    the path *is* the auth: this server exposes personal biometric data, so an
+    unguessable path keeps it private while working with claude.ai custom
+    connectors (which take a URL but can't send custom auth headers). Requests
+    to any other path get 404. Point the connector at:
+
+        https://<host>/<WHOOP_MCP_SHARED_SECRET>/mcp
+    """
+    import os
+
+    import uvicorn
+    from starlette.responses import PlainTextResponse
+    from starlette.requests import Request
+
+    secret = os.environ.get("WHOOP_MCP_SHARED_SECRET")
+    if not secret:
+        raise SystemExit(
+            "WHOOP_MCP_SHARED_SECRET is required for HTTP mode. Set it to a "
+            "long random string and use it in the connector URL path."
+        )
+
+    # Serve the MCP protocol under the secret path prefix.
+    mcp.settings.streamable_http_path = f"/{secret}/mcp"
+
+    # Unauthenticated liveness probe for the platform health check — no secret,
+    # no data, just proves the process is up.
+    @mcp.custom_route("/healthz", methods=["GET"])
+    async def healthz(_request: Request) -> PlainTextResponse:
+        return PlainTextResponse("ok")
+
+    uvicorn.run(
+        mcp.streamable_http_app(),
+        host="0.0.0.0",  # noqa: S104 — bind all interfaces; the PaaS fronts it
+        port=int(os.environ.get("PORT", "8080")),
+    )
+
+
+if __name__ == "__main__":
+    main()
