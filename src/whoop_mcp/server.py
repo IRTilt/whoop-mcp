@@ -14,6 +14,7 @@ import httpx
 from mcp.server.fastmcp import FastMCP
 
 from .auth import WHOOP_API_BASE, WhoopAuthError, get_access_token
+from .oauth import BearerAuthMiddleware, add_oauth_routes
 
 mcp = FastMCP("whoop")
 
@@ -180,13 +181,12 @@ def main() -> None:
 def serve_http() -> None:
     """Remote entrypoint: streamable-HTTP transport for the Claude apps.
 
-    The MCP endpoint is served at /<WHOOP_MCP_SHARED_SECRET>/mcp. The secret in
-    the path *is* the auth: this server exposes personal biometric data, so an
-    unguessable path keeps it private while working with claude.ai custom
-    connectors (which take a URL but can't send custom auth headers). Requests
-    to any other path get 404. Point the connector at:
+    The MCP endpoint is served at /mcp behind an OAuth 2.1 Bearer gate (see
+    oauth.py) — claude.ai custom connectors force an OAuth handshake and won't
+    connect to a no-auth server. WHOOP_MCP_SHARED_SECRET is the password on the
+    authorize login page. Point the connector at:
 
-        https://<host>/<WHOOP_MCP_SHARED_SECRET>/mcp
+        https://<host>/mcp
     """
     import os
 
@@ -194,24 +194,24 @@ def serve_http() -> None:
     from starlette.responses import PlainTextResponse
     from starlette.requests import Request
 
-    secret = os.environ.get("WHOOP_MCP_SHARED_SECRET")
-    if not secret:
+    if not os.environ.get("WHOOP_MCP_SHARED_SECRET"):
         raise SystemExit(
             "WHOOP_MCP_SHARED_SECRET is required for HTTP mode. Set it to a "
-            "long random string and use it in the connector URL path."
+            "long random string; it's the login password on the authorize page."
         )
 
-    # Serve the MCP protocol under the secret path prefix.
-    mcp.settings.streamable_http_path = f"/{secret}/mcp"
+    mcp.settings.streamable_http_path = "/mcp"
 
-    # Unauthenticated liveness probe for the platform health check — no secret,
-    # no data, just proves the process is up.
+    # Unauthenticated liveness probe for the platform health check.
     @mcp.custom_route("/healthz", methods=["GET"])
     async def healthz(_request: Request) -> PlainTextResponse:
         return PlainTextResponse("ok")
 
+    add_oauth_routes(mcp)
+
+    app = BearerAuthMiddleware(mcp.streamable_http_app())
     uvicorn.run(
-        mcp.streamable_http_app(),
+        app,
         host="0.0.0.0",  # noqa: S104 — bind all interfaces; the PaaS fronts it
         port=int(os.environ.get("PORT", "8080")),
     )

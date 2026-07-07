@@ -69,10 +69,12 @@ as a local subprocess. To use WHOOP from **claude.ai, the desktop app, and
 mobile**, run the server remotely over HTTP and add it as a *custom connector*.
 
 The same code serves an HTTP transport via the `whoop-mcp-http` entrypoint. The
-MCP endpoint lives at `/<secret>/mcp`, where the secret **is** the auth — an
-unguessable path that keeps your biometric data private while working with
-claude.ai connectors (which take a URL but can't send custom auth headers). Any
-other path returns 404.
+MCP endpoint lives at `/mcp` behind a minimal **single-user OAuth 2.1** layer
+(see `oauth.py`) — claude.ai custom connectors force an OAuth handshake and
+won't connect to a no-auth server. When you add the connector, Claude bounces
+you to a login page; enter your `WHOOP_MCP_SHARED_SECRET` and it's authorized.
+Tokens are stateless HMAC-signed blobs, so nothing is stored and auth survives
+restarts.
 
 ### Deploy (Render free tier — no monthly cost)
 
@@ -107,10 +109,11 @@ other path returns 404.
 In claude.ai → **Settings → Connectors → Add custom connector**, paste:
 
 ```
-https://<your-app>.onrender.com/<WHOOP_MCP_SHARED_SECRET>/mcp
+https://<your-app>.onrender.com/mcp
 ```
 
-Once added there it syncs to the desktop and mobile apps too.
+Claude opens a login page — enter your `WHOOP_MCP_SHARED_SECRET` to authorize.
+Once connected there it syncs to the desktop and mobile apps too.
 
 Run the HTTP server locally to test first:
 
