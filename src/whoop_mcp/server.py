@@ -58,6 +58,26 @@ def _mins(seconds_or_millis: Any, is_millis: bool = True) -> float | None:
     return round(val / 60, 1)
 
 
+def _local(iso_utc: Any, tz_offset: Any) -> str | None:
+    """Convert a UTC ISO-8601 string to the user's local wall-clock time.
+
+    WHOOP returns timestamps in UTC (e.g. "2026-07-07T05:10:48.550Z") plus a
+    per-record `timezone_offset` like "-04:00". Answering "what time did I wake
+    up?" needs local time, so we surface it pre-converted, e.g.
+    "2026-07-07 01:10 (-04:00)".
+    """
+    if not iso_utc or not tz_offset:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(iso_utc).replace("Z", "+00:00"))
+        sign = -1 if str(tz_offset)[0] == "-" else 1
+        hh, mm = int(str(tz_offset)[1:3]), int(str(tz_offset)[4:6])
+        local = dt.astimezone(timezone(sign * timedelta(hours=hh, minutes=mm)))
+        return f"{local.strftime('%Y-%m-%d %H:%M')} ({tz_offset})"
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Tools
 # ---------------------------------------------------------------------------
@@ -69,8 +89,9 @@ def daily_summary() -> dict:
 
     Combines the latest recovery score (HRV, resting heart rate), last night's
     sleep, and today's accumulated strain into one view. Use this first when the
-    user asks "how am I doing", "am I recovered", "did I sleep well", or anything
-    about their current physical state.
+    user asks "how am I doing", "am I recovered", "did I sleep well", "what time
+    did I wake up / go to bed", or anything about their current physical state.
+    last_sleep includes local bedtime and wake time.
     """
     out: dict[str, Any] = {}
 
@@ -93,16 +114,19 @@ def daily_summary() -> dict:
     if sleep:
         score = sleep.get("score") or {}
         stage = score.get("stage_summary") or {}
+        tz = sleep.get("timezone_offset")
         out["last_sleep"] = {
             "sleep_performance_pct": score.get("sleep_performance_percentage"),
+            "bedtime_local": _local(sleep.get("start"), tz),
+            "wake_time_local": _local(sleep.get("end"), tz),
             "in_bed_minutes": _mins(stage.get("total_in_bed_time_milli")),
             "rem_minutes": _mins(stage.get("total_rem_sleep_time_milli")),
             "deep_minutes": _mins(stage.get("total_slow_wave_sleep_time_milli")),
             "light_minutes": _mins(stage.get("total_light_sleep_time_milli")),
             "awake_minutes": _mins(stage.get("total_awake_time_milli")),
             "respiratory_rate": score.get("respiratory_rate"),
-            "start": sleep.get("start"),
-            "end": sleep.get("end"),
+            "start_utc": sleep.get("start"),
+            "end_utc": sleep.get("end"),
         }
 
     cycle = _latest("/v2/cycle")
@@ -133,12 +157,20 @@ def get_recovery(days: int = 7) -> dict:
 
 @mcp.tool()
 def get_sleep(days: int = 7) -> dict:
-    """Get sleep records (performance %, stages, duration) for the last N days.
+    """Get sleep records for the last N days: performance %, stages, duration,
+    and the local bedtime + wake time for each night.
 
-    days defaults to 7. Use daily_summary for just last night.
+    Use this (or daily_summary for just last night) to answer "what time did I
+    wake up / go to bed", "how long was I awake", or sleep-stage questions.
+    days defaults to 7.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    return _get("/v2/activity/sleep", {"start": start, "limit": 25})
+    data = _get("/v2/activity/sleep", {"start": start, "limit": 25})
+    for rec in data.get("records", []):
+        tz = rec.get("timezone_offset")
+        rec["bedtime_local"] = _local(rec.get("start"), tz)
+        rec["wake_time_local"] = _local(rec.get("end"), tz)
+    return data
 
 
 @mcp.tool()
@@ -155,10 +187,15 @@ def get_strain(days: int = 7) -> dict:
 def get_workouts(days: int = 14) -> dict:
     """Get workout activities (sport, strain, avg/max HR, zones) for the last N days.
 
-    days defaults to 14.
+    days defaults to 14. Each workout includes its local start and end time.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    return _get("/v2/activity/workout", {"start": start, "limit": 25})
+    data = _get("/v2/activity/workout", {"start": start, "limit": 25})
+    for rec in data.get("records", []):
+        tz = rec.get("timezone_offset")
+        rec["start_local"] = _local(rec.get("start"), tz)
+        rec["end_local"] = _local(rec.get("end"), tz)
+    return data
 
 
 @mcp.tool()
