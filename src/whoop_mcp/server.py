@@ -37,6 +37,24 @@ def _get(path: str, params: dict[str, Any] | None = None) -> dict:
     return resp.json()
 
 
+def _all(path: str, params: dict[str, Any], max_pages: int = 20) -> dict:
+    """Follow WHOOP's next_token so longer date ranges come back complete.
+
+    WHOOP returns at most 25 records per page. max_pages caps one call at 500.
+    """
+    query = dict(params)
+    records: list = []
+    token = None
+    for _ in range(max_pages):
+        data = _get(path, query)
+        records.extend(data.get("records", []))
+        token = data.get("next_token")
+        if not token:
+            break
+        query["nextToken"] = token
+    return {"records": records, "next_token": token}
+
+
 def _latest(path: str, params: dict[str, Any] | None = None) -> dict | None:
     """Return the most recent record from a paginated collection endpoint."""
     p = {"limit": 1}
@@ -152,7 +170,7 @@ def get_recovery(days: int = 7) -> dict:
     Recovery reflects how ready the body is for strain. days defaults to 7.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    return _get("/v2/recovery", {"start": start, "limit": 25})
+    return _all("/v2/recovery", {"start": start, "limit": 25})
 
 
 @mcp.tool()
@@ -165,7 +183,7 @@ def get_sleep(days: int = 7) -> dict:
     days defaults to 7.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    data = _get("/v2/activity/sleep", {"start": start, "limit": 25})
+    data = _all("/v2/activity/sleep", {"start": start, "limit": 25})
     for rec in data.get("records", []):
         tz = rec.get("timezone_offset")
         rec["bedtime_local"] = _local(rec.get("start"), tz)
@@ -180,7 +198,7 @@ def get_strain(days: int = 7) -> dict:
     days defaults to 7. Strain is WHOOP's 0-21 cardiovascular load score.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    return _get("/v2/cycle", {"start": start, "limit": 25})
+    return _all("/v2/cycle", {"start": start, "limit": 25})
 
 
 @mcp.tool()
@@ -190,7 +208,7 @@ def get_workouts(days: int = 14) -> dict:
     days defaults to 14. Each workout includes its local start and end time.
     """
     start = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    data = _get("/v2/activity/workout", {"start": start, "limit": 25})
+    data = _all("/v2/activity/workout", {"start": start, "limit": 25})
     for rec in data.get("records", []):
         tz = rec.get("timezone_offset")
         rec["start_local"] = _local(rec.get("start"), tz)
